@@ -20,7 +20,7 @@ endif
 
 # Compilation flags
 CFLAGS = -O3 -I$(UTILITIES) -DPOLYBENCH_TIME $(DATASET_FLAG)
-NVCCFLAGS = -O3 -arch=sm_53 -I$(UTILITIES) -DPOLYBENCH_TIME $(DATASET_FLAG)
+NVCCFLAGS = -O3 -arch=sm_53 -I$(UTILITIES) -DPOLYBENCH_TIME $(DATASET_FLAG) --ptxas-options=-v
 
 # Default target
 all: $(TARGET)
