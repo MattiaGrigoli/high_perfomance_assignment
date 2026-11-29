@@ -1,4 +1,4 @@
-
+// DO NOT USE, CORRELATION KERNEL IS TOO COMPLEX
 #include <stdlib.h>
 #include <chrono>
 #include <stdio.h>

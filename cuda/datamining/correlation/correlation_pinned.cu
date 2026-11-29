@@ -54,57 +54,51 @@ static void print_array(int m,
         }
     fprintf(stderr, "\n");
 }
-/* CUDA kernels implement the four stages of the correlation algorithm. */
-__global__ void kernel_mean(
+
+// I kernel mean e stddev sono stati uniti, testare performance
+
+__global__ void kernel_mean_stddev(
     int m,
     int n,
     DATA_TYPE float_n,
-    const DATA_TYPE (*__restrict__ data)[N],
-    DATA_TYPE *__restrict__ mean)
+    const DATA_TYPE (*__restrict__ data)[M], // Nota: M colonne (usa [N] solo se la matrice è trasposta)
+    DATA_TYPE *__restrict__ mean,
+    DATA_TYPE *__restrict__ stddev)
 {
     int j = blockIdx.x * blockDim.x + threadIdx.x;
+    const DATA_TYPE eps = 0.1f;
 
     if (j < m)
     {
-        DATA_TYPE sum = 0.0;
+        DATA_TYPE inv_n = (DATA_TYPE)1.0 / float_n;
 
+        // 1. Calcolo della media
+        DATA_TYPE sum = 0.0;
+#pragma unroll 4
         for (int i = 0; i < n; i++)
         {
             sum += data[i][j];
         }
+        DATA_TYPE mu = sum * inv_n;
+        mean[j] = mu;
 
-        mean[j] = sum / float_n;
-    }
-}
-
-__global__ void kernel_stddev(
-    int m,
-    int n,
-    DATA_TYPE float_n,
-    const DATA_TYPE (*__restrict__ data)[N],
-    const DATA_TYPE *__restrict__ mean,
-    DATA_TYPE *__restrict__ stddev)
-{
-    int j = blockIdx.x * blockDim.x + threadIdx.x;
-
-    DATA_TYPE eps = 0.1f;
-
-    if (j < m)
-    {
-        DATA_TYPE sum = 0.0;
-
+        // 2. Calcolo della deviazione standard usando 'mu' già nei registri
+        DATA_TYPE sq_sum = 0.0;
+#pragma unroll 4
         for (int i = 0; i < n; i++)
         {
-            DATA_TYPE diff = data[i][j] - mean[j];
-            sum += diff * diff;
+            DATA_TYPE diff = data[i][j] - mu;
+            sq_sum += diff * diff;
         }
 
-        stddev[j] = sqrt(sum / float_n);
+        DATA_TYPE s = sqrt(sq_sum * inv_n);
+        if (s <= eps)
+            s = 1.0;
 
-        if (stddev[j] <= eps)
-            stddev[j] = 1.0;
+        stddev[j] = s;
     }
 }
+
 __global__ void kernel_normalize(
     int m,
     int n,
@@ -124,89 +118,36 @@ __global__ void kernel_normalize(
     }
 }
 
-template <int TILE, int BK>
-__global__ void kernel_corr_tiled(
+__global__ void kernel_corr(
     int m,
     int n,
-    const DATA_TYPE (*__restrict__ data)[N],
-    DATA_TYPE (*__restrict__ symmat)[M])
+    const DATA_TYPE (* __restrict__ data)[N],
+    DATA_TYPE (* __restrict__ symmat)[M])
 {
-    // Ogni blocco copre OUT_TILE x OUT_TILE (32 x 32 con TILE=16)
-    constexpr int OUT_TILE = TILE * 2;
-
+    // if outside the upper triangular matrix, return
     if (blockIdx.y > blockIdx.x)
         return;
 
-    // +1 elimina i bank conflicts in Shared Memory
-    __shared__ DATA_TYPE left[BK][OUT_TILE + 1];
-    __shared__ DATA_TYPE right[BK][OUT_TILE + 1];
+    const int j2 = blockIdx.x * blockDim.x + threadIdx.x;
+    const int j1 = blockIdx.y * blockDim.y + threadIdx.y;
 
-    const int tid = threadIdx.y * TILE + threadIdx.x;
-    const int base_j1 = blockIdx.y * OUT_TILE + threadIdx.y * 2;
-    const int base_j2 = blockIdx.x * OUT_TILE + threadIdx.x * 2;
-
-    DATA_TYPE sum00 = 0.0f, sum01 = 0.0f;
-    DATA_TYPE sum10 = 0.0f, sum11 = 0.0f;
-
-    for (int k0 = 0; k0 < n; k0 += BK)
+    if (j1 < m && j2 < m)
     {
-        // Caricamento cooperativo coalescente di BK x OUT_TILE (32 x 32 = 1024 elementi con 256 thread -> 4 iterazioni)
-        for (int idx = tid; idx < BK * OUT_TILE; idx += TILE * TILE)
+        if (j1 == j2)
         {
-            const int k = idx / OUT_TILE;
-            const int col = idx % OUT_TILE;
-            const int row = k0 + k;
-
-            const int left_col = blockIdx.y * OUT_TILE + col;
-            const int right_col = blockIdx.x * OUT_TILE + col;
-
-            left[k][col] = (row < n && left_col < m) ? data[row][left_col] : (DATA_TYPE)0.0;
-            right[k][col] = (row < n && right_col < m) ? data[row][right_col] : (DATA_TYPE)0.0;
+            symmat[j1][j2] = 1.0;
         }
-
-        __syncthreads();
-
-#pragma unroll
-        for (int k = 0; k < BK; ++k)
+        else if (j1 < j2)
         {
-            DATA_TYPE l0 = left[k][threadIdx.y * 2];
-            DATA_TYPE l1 = left[k][threadIdx.y * 2 + 1];
-            DATA_TYPE r0 = right[k][threadIdx.x * 2];
-            DATA_TYPE r1 = right[k][threadIdx.x * 2 + 1];
+            DATA_TYPE sum = 0.0;
 
-            sum00 += l0 * r0;
-            sum01 += l0 * r1;
-            sum10 += l1 * r0;
-            sum11 += l1 * r1;
-        }
-
-        __syncthreads();
-    }
-
-    // Scrittura dei 4 elementi del micro-blocco 2x2 con gestione simmetria
-    DATA_TYPE sums[2][2] = {{sum00, sum01}, {sum10, sum11}};
-#pragma unroll
-    for (int di = 0; di < 2; ++di)
-    {
-        int j1 = base_j1 + di;
-        if (j1 >= m)
-            continue;
-#pragma unroll
-        for (int dj = 0; dj < 2; ++dj)
-        {
-            int j2 = base_j2 + dj;
-            if (j2 >= m)
-                continue;
-
-            if (j1 == j2)
+            for (int i = 0; i < n; i++)
             {
-                symmat[j1][j2] = 1.0f;
+                sum += data[i][j1] * data[i][j2];
             }
-            else if (j1 < j2)
-            {
-                symmat[j1][j2] = sums[di][dj];
-                symmat[j2][j1] = sums[di][dj];
-            }
+
+            symmat[j1][j2] = sum;
+            symmat[j2][j1] = sum;
         }
     }
 }
@@ -224,12 +165,8 @@ static void kernel_correlation_gpu(int m, int n,
     /* Determine mean of column vectors of input data matrix */
     int threadsPerBlock = 256;
     int blocksPerGrid = (m + threadsPerBlock - 1) / threadsPerBlock;
-    kernel_mean<<<blocksPerGrid, threadsPerBlock>>>(m, n, float_n, data, mean);
-    gpuErrchk(cudaGetLastError());
-    // gpuErrchk(cudaDeviceSynchronize());
 
-    /* Determine standard deviations of column vectors of data matrix. */
-    kernel_stddev<<<blocksPerGrid, threadsPerBlock>>>(m, n, float_n, data, mean, stddev);
+    kernel_mean_stddev<<<blocksPerGrid, threadsPerBlock>>>(m, n, float_n, data, mean, stddev);
     gpuErrchk(cudaGetLastError());
     // gpuErrchk(cudaDeviceSynchronize());
 
@@ -241,25 +178,9 @@ static void kernel_correlation_gpu(int m, int n,
     // gpuErrchk(cudaDeviceSynchronize());
 
     /* Calculate the m * m correlation matrix. */
-    // 2D Grid dinamica per Correlation in base alla dimensione della matrice m
-    if (m <= 256)
-    {
-        // Blocchi 8x8 -> output 16x16: quadruplica il numero di blocchi per MINI/SMALL/MEDIUM
-        constexpr int TILE = 8;
-        constexpr int OUT_TILE = TILE * 2;
-        dim3 blockCorr(TILE, TILE);
-        dim3 gridCorr((m + OUT_TILE - 1) / OUT_TILE, (m + OUT_TILE - 1) / OUT_TILE);
-        kernel_corr_tiled<TILE, 16><<<gridCorr, blockCorr>>>(m, n, data, symmat);
-    }
-    else
-    {
-        // Blocchi 16x16 -> output 32x32: massimo riutilizzo per LARGE/EXTRALARGE
-        constexpr int TILE = 16;
-        constexpr int OUT_TILE = TILE * 2;
-        dim3 blockCorr(TILE, TILE);
-        dim3 gridCorr((m + OUT_TILE - 1) / OUT_TILE, (m + OUT_TILE - 1) / OUT_TILE);
-        kernel_corr_tiled<TILE, 32><<<gridCorr, blockCorr>>>(m, n, data, symmat);
-    }
+    dim3 blockCorr(16, 16);
+    dim3 gridCorr((m + blockCorr.x - 1) / blockCorr.x, (m + blockCorr.y - 1) / blockCorr.y);
+    kernel_corr<<<gridCorr, blockCorr>>>(m, n, data, symmat);
     gpuErrchk(cudaGetLastError());
     // gpuErrchk(cudaDeviceSynchronize());
 }
