@@ -55,7 +55,7 @@ static void print_array(int m,
     fprintf(stderr, "\n");
 }
 
-// I kernel mean e stddev sono stati uniti, testare performance
+// I kernel mean e stddev sono stati uniti, testare performance → leggermente migliorata
 
 __global__ void kernel_mean_stddev(
     int m,
@@ -74,7 +74,7 @@ __global__ void kernel_mean_stddev(
 
         // 1. Calcolo della media
         DATA_TYPE sum = 0.0;
-#pragma unroll 4
+#pragma unroll 4 // remove the 4?
         for (int i = 0; i < n; i++)
         {
             sum += data[i][j];
@@ -128,22 +128,22 @@ __global__ void kernel_corr(
     if (blockIdx.y > blockIdx.x)
         return;
 
-    const int j2 = blockIdx.x * blockDim.x + threadIdx.x;
+    const int j2 = blockIdx.x * blockDim.x + threadIdx.x; // not used, replace with col_j1/2?
     const int j1 = blockIdx.y * blockDim.y + threadIdx.y;
 
     __shared__ DATA_TYPE tile_j1[16][17]; // padding to avoid bank conflicts
-    __shared__ DATA_TYPE tile_j2[16][17];
+    __shared__ DATA_TYPE tile_j2[16][17]; // shared memory for the two column vectors
     DATA_TYPE sum = 0.0;
 
     // writing in shared memory
-    for (int t = 0; t < n; t += 16)
+    for (int t = 0; t < n; t += 16) // check if right
     {
         int row = t + threadIdx.y;
-        int col_j1 = blockIdx.y * blockDim.x + threadIdx.x;
-        int col_j2 = blockIdx.x * blockDim.x + threadIdx.x;
+        int col_j1 = blockIdx.y * blockDim.x + threadIdx.x; // column index for j1
+        int col_j2 = blockIdx.x * blockDim.x + threadIdx.x; // check this part (x?)
 
         // if inside the matrix, load data into shared memory, else load 0.0
-        tile_j1[threadIdx.y][threadIdx.x] = (row < n && col_j1 < m) ? data[row][col_j1] : 0.0;
+        tile_j1[threadIdx.y][threadIdx.x] = (row < n && col_j1 < m) ? data[row][col_j1] : 0.0; // load the j1 column vector into shared memory
         tile_j2[threadIdx.y][threadIdx.x] = (row < n && col_j2 < m) ? data[row][col_j2] : 0.0;
 
         __syncthreads();
@@ -152,7 +152,7 @@ __global__ void kernel_corr(
         // compute the dot product of the two column vectors
         for (int k = 0; k < 16; k++)
         {
-            sum += tile_j1[k][threadIdx.y] * tile_j2[k][threadIdx.x];
+            sum += tile_j1[k][threadIdx.y] * tile_j2[k][threadIdx.x]; // use the shared memory to compute the dot product
         }
         __syncthreads();
     }
@@ -171,6 +171,7 @@ __global__ void kernel_corr(
         int c = blockIdx.y * 16 + threadIdx.x; // column of output (consecutive)
         if (r < m && c < m)
             symmat[r][c] = tile_j1[threadIdx.x][threadIdx.y];
+        //is the traspose done? 
     }
 }
 /* Main computational kernel. The whole function will be timed,
