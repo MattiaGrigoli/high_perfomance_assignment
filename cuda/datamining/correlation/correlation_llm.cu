@@ -32,7 +32,7 @@ static void init_array(int m,
 {
     int i, j;
 
-    *float_n = 1.2;
+    *float_n = 1.2f;
 
     for (i = 0; i < m; i++)
         for (j = 0; j < n; j++)
@@ -75,7 +75,7 @@ __global__ void kernel_mean_stddev(
         DATA_TYPE inv_n = (DATA_TYPE)1.0 / float_n;
 
         // 1. Calcolo della media
-        DATA_TYPE sum = 0.0;
+        DATA_TYPE sum = 0.0f;
         #pragma unroll 4
         for (int i = 0; i < n; i++)
         {
@@ -85,7 +85,7 @@ __global__ void kernel_mean_stddev(
         mean[j] = mu;
 
         // 2. Calcolo della deviazione standard usando 'mu' già nei registri
-        DATA_TYPE sq_sum = 0.0;
+        DATA_TYPE sq_sum = 0.0f;
         #pragma unroll 4
         for (int i = 0; i < n; i++)
         {
@@ -95,7 +95,7 @@ __global__ void kernel_mean_stddev(
 
         DATA_TYPE s = sqrt(sq_sum * inv_n);
         if (s <= eps)
-            s = 1.0;
+            s = 1.0f;
 
         stddev[j] = s;
     }
@@ -160,8 +160,8 @@ __global__ void kernel_corr_tiled(
             const int left_col = blockIdx.y * OUT_TILE + col;
             const int right_col = blockIdx.x * OUT_TILE + col;
 
-            left[k][col] = (row < n && left_col < m) ? data[row][left_col] : (DATA_TYPE)0.0;
-            right[k][col] = (row < n && right_col < m) ? data[row][right_col] : (DATA_TYPE)0.0;
+            left[k][col] = (row < n && left_col < m) ? data[row][left_col] : (DATA_TYPE)0.0f;
+            right[k][col] = (row < n && right_col < m) ? data[row][right_col] : (DATA_TYPE)0.0f;
         }
 
         __syncthreads();
