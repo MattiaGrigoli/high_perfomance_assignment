@@ -74,7 +74,7 @@ __global__ void kernel_mean_stddev(
 
         // 1. Calcolo della media
         DATA_TYPE sum = 0.0;
-#pragma unroll 4 // remove the 4?
+#pragma unroll 8 
         for (int i = 0; i < n; i++)
         {
             sum += data[i][j];
@@ -84,7 +84,7 @@ __global__ void kernel_mean_stddev(
 
         // 2. Calcolo della deviazione standard usando 'mu' già nei registri
         DATA_TYPE sq_sum = 0.0;
-#pragma unroll 4
+#pragma unroll 8
         for (int i = 0; i < n; i++)
         {
             DATA_TYPE diff = data[i][j] - mu;
@@ -128,7 +128,7 @@ __global__ void kernel_corr(
     if (blockIdx.y > blockIdx.x)
         return;
 
-    const int j2 = blockIdx.x * blockDim.x + threadIdx.x; // not used, replace with col_j1/2?
+    const int j2 = blockIdx.x * blockDim.x + threadIdx.x; // output cell
     const int j1 = blockIdx.y * blockDim.y + threadIdx.y;
 
     __shared__ DATA_TYPE tile_j1[16][17]; // padding to avoid bank conflicts
@@ -140,7 +140,7 @@ __global__ void kernel_corr(
     {
         int row = t + threadIdx.y;
         int col_j1 = blockIdx.y * blockDim.x + threadIdx.x; // column index for j1
-        int col_j2 = blockIdx.x * blockDim.x + threadIdx.x; // check this part (x?)
+        int col_j2 = blockIdx.x * blockDim.x + threadIdx.x;
 
         // if inside the matrix, load data into shared memory, else load 0.0
         tile_j1[threadIdx.y][threadIdx.x] = (row < n && col_j1 < m) ? data[row][col_j1] : 0.0; // load the j1 column vector into shared memory
@@ -148,7 +148,7 @@ __global__ void kernel_corr(
 
         __syncthreads();
 
-#pragma unroll
+#pragma unroll 8
         // compute the dot product of the two column vectors
         for (int k = 0; k < 16; k++)
         {
@@ -157,21 +157,18 @@ __global__ void kernel_corr(
         __syncthreads();
     }
 
-    // write the result to the output matrix
     if (j1 < m && j2 < m)
-        symmat[j1][j2] = (j1 == j2) ? 1.0f : sum;
-
-    // write the symmetric value in the lower triangular part of the matrix
-    if (blockIdx.y < blockIdx.x)
     {
-        tile_j1[threadIdx.y][threadIdx.x] = sum; // store the computed value in shared memory
-        __syncthreads();
-
-        int r = blockIdx.x * 16 + threadIdx.y; // row of output
-        int c = blockIdx.y * 16 + threadIdx.x; // column of output (consecutive)
-        if (r < m && c < m)
-            symmat[r][c] = tile_j1[threadIdx.x][threadIdx.y];
-        //is the traspose done? 
+        // write the result to the output matrix
+        if (j1 == j2)
+        {
+            symmat[j1][j2] = 1.0; // diagonal elements are 1
+        }
+        else
+        {
+            symmat[j1][j2] = sum;
+            symmat[j2][j1] = sum; // since the correlation matrix is symmetric
+        }
     }
 }
 /* Main computational kernel. The whole function will be timed,
@@ -203,6 +200,7 @@ static void kernel_correlation_gpu(int m, int n,
     /* Calculate the m * m correlation matrix. */
     dim3 blockCorr(16, 16);
     dim3 gridCorr((m + blockCorr.x - 1) / blockCorr.x, (m + blockCorr.y - 1) / blockCorr.y);
+    cudaFuncSetCacheConfig(kernel_corr, cudaFuncCachePreferNone);
     kernel_corr<<<gridCorr, blockCorr>>>(m, n, data, symmat);
     gpuErrchk(cudaGetLastError());
     // gpuErrchk(cudaDeviceSynchronize());
